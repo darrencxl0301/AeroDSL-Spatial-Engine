@@ -110,6 +110,34 @@ Temporal Modeling — Timezone-aware local time computation
 Visualization — Interactive Leaflet map, animated route rendering
 ```
 
+Request flow for the two ways of entering a command (the browser talks to the FastAPI backend only for lookups; distance, time and the map are computed client-side):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser (templates/index.html)
+    participant A as FastAPI (app/main.py)
+    participant C as core/ (date_utils, generator)
+    participant R as SymbolResolver (clean_airports.json)
+
+    Note over B,R: Builder: form fields to command string
+    B->>A: GET /search?q=... (while typing an airport)
+    A->>R: search_airports(q)
+    R-->>B: matching airports
+    B->>A: POST /generate (date, origin, destination)
+    A->>C: normalize_date, generate_availability
+    A->>R: resolve_airport_by_name (origin, destination)
+    A-->>B: compressed command, e.g. AN23NOVKULSIN, plus both airports
+
+    Note over B,R: Command bar: command string to map
+    B->>B: split into tokens, validate date and IATA format
+    B->>A: GET /resolve/{IATA} (origin, destination)
+    A->>R: resolve_iata(code)
+    R-->>B: airport record (name, lat, lon, tz)
+    B->>B: Haversine distance, time estimate, local times, Leaflet route
+```
+
+
 Each layer is independently testable and replaceable. The parser does not know about maps. The resolver does not know about timezones. This separation was a deliberate design constraint — it keeps the system extensible and prevents the kind of cross-layer coupling that makes systems like GDS difficult to modernize.
 
 ---
@@ -241,6 +269,10 @@ Where:
 
 This is a deliberate simplification. Actual flight times vary with aircraft type, route altitude, wind, and airspace constraints. The model abstracts over all of these — its purpose is temporal orientation, not dispatch planning.
 
+![Distance and estimated time for sample routes](assets/fig_route_distance.png)
+
+The chart applies the app's own formulas to airport coordinates from `data/clean_airports.json`; the times are this model's estimates, not scheduled flight times. Regenerate with `python3 scripts/make_figures.py`.
+
 ---
 
 ## 7. Temporal Modeling
@@ -283,6 +315,16 @@ lon = lon₁ + (lon₂ - lon₁) × progress
 ```
 
 `progress` increments continuously on each animation frame and resets to 0 on completion, simulating a recurring flight loop. The interpolation is linear rather than great-circle — visually fine for short and medium routes (on long-haul routes the straight segment departs noticeably from the true great-circle path) and cheap to compute per frame.
+
+#### How far the straight segment is from the true great-circle path
+
+The two charts below quantify the limitation described above, using the same linear-interpolation rule as the animation. The offset is the distance between the animated position at 50% progress and the great-circle midpoint.
+
+![Straight segment vs great-circle arc](assets/fig_path_comparison.png)
+
+![Midpoint offset by route](assets/fig_linear_vs_greatcircle_offset.png)
+
+Short routes are effectively unaffected; on long-haul routes the offset reaches hundreds to thousands of km, which is why great-circle rendering is listed under Future Extensions.
 
 ![Route Visualization](assets/result.png)
 
