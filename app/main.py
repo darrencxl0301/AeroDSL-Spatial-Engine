@@ -17,7 +17,7 @@ templates = Jinja2Templates(directory="templates")
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(request, "index.html")
 
 @app.get("/resolve/{code}")
 def resolve_code(code: str):
@@ -69,9 +69,9 @@ def parse_command(
 
     if not result:
         return templates.TemplateResponse(
+            request,
             "index.html",
             {
-                "request": request,
                 "error": "Invalid command format"
             }
         )
@@ -94,9 +94,9 @@ def parse_command(
     }
 
     return templates.TemplateResponse(
+        request,
         "index.html",
         {
-            "request": request,
             "structured": structured,
             "segments": segments,
             "command": command
