@@ -4,6 +4,27 @@
 
 ![Demo](assets/demo.gif)
 
+## Quick start
+
+```bash
+git clone https://github.com/darrencxl0301/AeroDSL-Spatial-Engine
+cd AeroDSL-Spatial-Engine
+pip install -r requirements.txt
+uvicorn app.main:app --reload      # then open http://127.0.0.1:8000
+```
+
+Type `AN12DECKULSIN` into the command box, or use the form (e.g. "kuala lumpur" to "changi").
+Tests: `pip install -r requirements-dev.txt && python3 -m pytest -q`
+
+| | |
+|---|---|
+| **Input** | a GDS-style availability command, e.g. `AN12DECKULSIN` |
+| **Output** | validated tokens, resolved airports, great-circle distance, estimated flight time, current local time at both ends, animated route on a Leaflet map |
+| **Data** | 3,885 airports and 938 airlines after preprocessing |
+| **Lookup** | O(1) IATA index; linear scan for name search and autocomplete |
+| **Stack** | FastAPI, Jinja2, vanilla JS, Leaflet |
+| **Tests** | 20 pytest tests: parser, date normalisation, resolver, API routes |
+
 ---
 
 ## 1. Background — The Invisible Infrastructure of Air Travel
@@ -65,7 +86,7 @@ Becomes, in AeroDSL:
 - A resolved pair of airports with full geographic metadata
 - A geodesic route drawn on an interactive map
 - A distance computation and estimated flight duration
-- Departure and arrival times expressed in local timezone at each airport
+- The current local time at each airport (IANA timezone-aware)
 
 The syntax is unchanged. The understanding is not.
 
@@ -78,7 +99,7 @@ The processing pipeline follows a strict unidirectional flow — each layer has 
 ```
 DSL Input (raw string)
     ↓
-Parser — Deterministic segmentation, intent and date validation
+Parser — Deterministic positional segmentation and intent check (token validation runs live in the browser)
     ↓
 Symbol Resolver — O(1) IATA index lookup, metadata enrichment
     ↓
@@ -126,6 +147,8 @@ After segmentation, each token is validated independently:
 
 This produces structured diagnostics rather than binary pass/fail — the foundation for the live error feedback in the UI.
 
+> **Implementation note:** `core/parser.py` does the positional slicing and the `AN` intent check. The per-token checks (date pattern, IATA lookup through `/resolve/{code}`) run in `templates/index.html`, which is what produces the field-level diagnostics shown below.
+
 ![Validation and Error Feedback](assets/error.png)
 
 ---
@@ -147,10 +170,10 @@ Each airport is stored as a flat, normalized object:
   "iata": "KUL",
   "icao": "WMKK",
   "name": "Kuala Lumpur International Airport",
-  "city": "Kuala Lumpur",
+  "city": "Sepang",
   "country": "Malaysia",
-  "lat": "2.7456",
-  "lon": "101.7072",
+  "lat": 2.77859,
+  "lon": 101.689,
   "tz": "Asia/Kuala_Lumpur"
 }
 ```
@@ -165,7 +188,7 @@ On initialization, the resolver constructs a dictionary index keyed by IATA code
 airport_iata_index = {
     "KUL": { ... },
     "SIN": { ... },
-    # ~9,000 entries
+    # 3,885 entries in data/clean_airports.json
 }
 ```
 
@@ -224,15 +247,15 @@ This is a deliberate simplification. Actual flight times vary with aircraft type
 
 One of the quiet complexities of aviation is that **times are always local**. A departure at 08:00 from KUL and an arrival at 09:00 in SIN does not mean the flight took one hour — it means you need to know both timezones to reconstruct the actual duration.
 
-AeroDSL propagates timezone data from the airport schema into the computation layer:
+AeroDSL carries the timezone from the airport schema to the UI layer:
 
 ```javascript
 new Date().toLocaleString('en-US', { timeZone: airport.tz })
 ```
 
-Each airport's `tz` field (e.g., `"Asia/Kuala_Lumpur"`, `"Asia/Singapore"`) is used to compute local departure and arrival times. For a KUL→SIN route both are UTC+8, so the offset is zero — but the same logic applied to a JFK→LHR route correctly handles the 5-hour gap.
+Each airport's IANA `tz` field (e.g., `"Asia/Kuala_Lumpur"`, `"Asia/Singapore"`) is used to show the **current local time** at the origin and destination (`getLocalTime(tz)` in `templates/index.html`), DST-aware through the browser's Intl support. For a KUL→SIN route both clocks are UTC+8; for JFK→LHR they differ by five hours.
 
-This adds genuine temporal reasoning to what was previously a purely symbolic system.
+**Not implemented yet:** converting a scheduled departure on the queried date into the arrival airport's local time. The snippet above uses the current instant, not the date in the command; this is listed under Future Extensions.
 
 ---
 
@@ -245,7 +268,7 @@ The visualization layer is built on **Leaflet.js** — a lightweight, open-sourc
 When a valid command is parsed and resolved, the engine:
 
 1. Places markers at origin and destination coordinates
-2. Draws a geodesic polyline between them
+2. Draws a polyline between them (a straight segment on the Web Mercator map; true great-circle rendering is listed under Future Extensions)
 3. Initializes an animated aircraft icon along the route
 
 ### Animation Model
@@ -259,7 +282,7 @@ lat = lat₁ + (lat₂ - lat₁) × progress
 lon = lon₁ + (lon₂ - lon₁) × progress
 ```
 
-`progress` increments continuously on each animation frame and resets to 0 on completion, simulating a recurring flight loop. The interpolation is linear rather than great-circle — visually indistinguishable at the zoom levels used, and significantly cheaper to compute per frame.
+`progress` increments continuously on each animation frame and resets to 0 on completion, simulating a recurring flight loop. The interpolation is linear rather than great-circle — visually fine for short and medium routes (on long-haul routes the straight segment departs noticeably from the true great-circle path) and cheap to compute per frame.
 
 ![Route Visualization](assets/result.png)
 
@@ -304,6 +327,7 @@ Preprocessing runs once at build time. The resolver loads only the cleaned outpu
 | Route animation | Linear interpolation | Visually sufficient, frame-efficient |
 | Frontend | Vanilla JS + Leaflet.js | No framework overhead |
 | Backend | FastAPI | Async-capable, minimal boilerplate |
+| Tests | pytest + FastAPI TestClient | Pure functions unit-tested; routes tested end to end (20 tests) |
 
 ---
 
@@ -337,6 +361,14 @@ assets/
 
 static/
     plane.png               # Animation sprite
+
+tests/
+    test_core.py            # parser, date normalisation, resolver
+    test_api.py             # FastAPI routes (TestClient)
+
+requirements.txt            # runtime dependencies
+requirements-dev.txt        # + pytest, httpx
+pytest.ini
 ```
 
 ---
@@ -346,7 +378,8 @@ static/
 The current implementation handles single-segment availability queries. Several natural extensions follow from the existing architecture:
 
 - **Multi-segment routing** — parsing and visualizing connecting itineraries (e.g., `KUL → SIN → NRT`)
-- **Great-circle animation** — replacing linear interpolation with true spherical arc traversal
+- **Great-circle route and animation** — replacing the straight segment and linear interpolation with a true spherical arc
+- **Scheduled-time conversion** — converting a departure on the queried date into the arrival airport's local time
 - **Aircraft performance modeling** — incorporating fleet-specific speed and range data
 - **Weather overlay** — integrating real-time SIGMET/METAR data along the route
 - **Airline network visualization** — rendering full carrier route maps from the airlines dataset
@@ -359,6 +392,6 @@ The current implementation handles single-segment availability queries. Several 
 
 AeroDSL is a focused architectural experiment in one specific question: can a symbolic command system designed for terminal efficiency be given spatial and temporal awareness — without modifying the commands themselves?
 
-The answer, demonstrated here, is yes. The same four tokens that a GDS operator types today contain enough information to place two airports on a globe, compute the arc between them, estimate how long it takes to fly it, and express that duration in the local time of both cities.
+The answer, demonstrated here, is yes. The same four tokens that a GDS operator types today contain enough information to place two airports on a globe, compute the arc between them, estimate how long it takes to fly it, and show the local time in both cities.
 
 The syntax hasn't changed. The understanding has.
